@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Садовый помощник
 // @namespace    si-helper
-// @version      2026.13
+// @version      2026.14
 // @description  Кнопки-помощники внутри игры. Действует только по нажатию.
 // @match        https://*.molehillempire.com/*
 // @match        https://*.sadowajaimperija.ru/*
@@ -53,30 +53,42 @@
 	}
 
 	// Скрипт доставляется программой на document-start, когда DOM ещё пуст.
-	if (document.readyState === 'complete') { boot(); }
-	else { window.addEventListener('load', function () { boot(); }, { once: true }); }
+	// Не ждём `window.load`: при зависших картинках с CDN событие `load`
+	// задерживается на десятки секунд, хотя DOM и `gardenjs` уже на месте.
+	// Если к `DOMContentLoaded` объектов игры ещё нет, `bootLater()` дожмёт.
+	if (document.readyState !== 'loading') { boot(); }
+	else {
+		document.addEventListener('DOMContentLoaded', function () { boot(); }, { once: true });
+		window.addEventListener('load', function () { boot(); }, { once: true });
+	}
 
 	/*
-	 * ИГРА МОЖЕТ ОПОЗДАТЬ К `load`. Её объекты появляются из своих скриптов,
-	 * и если они не успели к моменту нашей проверки, прежний код уходил
-	 * НАВСЕГДА — молча, без второй попытки. Поэтому на узле игры ждём до
-	 * тридцати секунд. Не на узле игры — уходим сразу: граница важнее.
+	 * ИГРА МОЖЕТ ОПОЗДАТЬ К `DOMContentLoaded`. Её объекты появляются из своих
+	 * скриптов, и если они не успели к моменту нашей проверки, прежний код
+	 * уходил НАВСЕГДА — молча, без второй попытки. Поэтому на узле игры ждём
+	 * до тридцати секунд. Не на узле игры — уходим сразу: граница важнее.
 	 */
 	var BOOT_RETRIES = 30;
 	var bootTries = 0;
+	var bootTimer = null;
 
 	function bootLater() {
+		if (bootTimer) return;
 		if (bootTries >= BOOT_RETRIES) {
 			try { window.SI_HELPER = { sostoyanie: 'игра так и не появилась на странице' }; } catch (e) {}
 			return;
 		}
 		bootTries++;
-		setTimeout(boot, 1000);
+		bootTimer = setTimeout(function () { bootTimer = null; boot(); }, 1000);
 	}
 
 	function boot() {
 		if (window.top !== window.self) return;          // только верхнее окно
 		if (document.getElementById('si-helper')) return; // уже нарисованы
+		if (!document.body) {
+			if (onGameHost()) bootLater();
+			return;
+		}
 
 		// Программа вставляет код и в пустую страницу `about:blank`, которую
 		// браузер показывает до перехода на игру. Рисовать там кнопки незачем,
@@ -1915,9 +1927,9 @@
 		 *
 		 * Он вставлял `kannenzwerg.gif` из папки `pics/verkauf/`. Картинка жива
 		 * и сегодня, только лежит не на игровом сервере, а на его хранилище
-		 * (`wurzelimperium.wavecdn.net`) — я сперва стучался не туда и решил,
-		 * что её больше нет. Путь берём из `_GFX`, как делал он; если игра его
-		 * не выложила, подставляем известный адрес хранилища.
+		 * (`wurzelimperium.cdn.upjers.com`; прежний `wurzelimperium.wavecdn.net`
+		 * после переезда в ноябре 2026 стал отдавать 503). Путь берём из `_GFX`,
+		 * как делал он; если игра его не выложила, подставляем известный адрес.
 		 *
 		 * Размеры — родные, из самих файлов: гном с лейкой 25×45, посадочный
 		 * автомат 45×45, гном-исследователь 36×45, солнце 56×44.
@@ -1926,7 +1938,7 @@
 			if (path.indexOf('data:') === 0) return path;   // своя картинка, не с сервера игры
 			var base = (typeof window._GFX === 'string' && window._GFX)
 				? window._GFX
-				: 'https://wurzelimperium.wavecdn.net/';
+				: 'https://wurzelimperium.cdn.upjers.com/';
 			if (base.charAt(base.length - 1) !== '/') base += '/';
 			return base + path;
 		}

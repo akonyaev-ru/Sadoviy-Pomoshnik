@@ -167,6 +167,67 @@ def test_fallback_buttons_accept_mouse_clicks(server, label, action_started):
         _wait(conn, action_started, f"клик по кнопке {label} не запустил действие ({_status(conn)})", timeout=4)
 
 
+def test_fallback_cdn_uses_upjers_cdn(server):
+    """Запасной адрес картинок указывает на живой CDN upjers, а не на wavecdn.net."""
+    with stand(server, "?bez_avtomata=1") as conn:
+        _wait(conn, "document.querySelectorAll('#si-helper [data-si-button]').length===7",
+              "кнопки не появились")
+        srcs = conn.evaluate(
+            "(function(){var a=document.querySelectorAll('#si-helper [data-si-button]'),o=[];"
+            "for(var i=0;i<a.length;i++)o.push(a[i].getAttribute('src')||'');return o})()"
+        )
+    external = [s for s in srcs if not s.startswith("data:")]
+    assert len(external) == 6, f"внешних картинок гномов должно быть 6: {srcs}"
+    assert all(s.startswith("https://wurzelimperium.cdn.upjers.com/") for s in external), (
+        f"запасной CDN должен быть wurzelimperium.cdn.upjers.com: {external}"
+    )
+    assert all("wavecdn.net" not in s for s in external), f"остался старый wavecdn.net: {external}"
+
+
+def test_panel_appears_before_window_load_when_image_hangs():
+    """Панель стартует по DOMContentLoaded, не дожидаясь зависших картинок и window.load."""
+    stop = threading.Event()
+    stand_html = (
+        (ROOT / STAND).read_text(encoding="utf-8")
+        + '\n<img id="slow-cdn-img" src="/hang-image.png" width="1" height="1">\n'
+    ).encode("utf-8")
+
+    class HangingHandler(QuietHandler):
+        def do_GET(self):
+            if self.path.startswith("/hang-image.png"):
+                self.send_response(200)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Content-Length", "100000")
+                self.end_headers()
+                stop.wait(15.0)
+                return
+            if self.path.startswith("/slow-stand.html"):
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(stand_html)))
+                self.end_headers()
+                self.wfile.write(stand_html)
+                return
+            super().do_GET()
+
+    handler = functools.partial(HangingHandler, directory=str(ROOT))
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as httpd:
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        port = httpd.server_address[1]
+        try:
+            with fresh_browser() as conn:
+                conn.inject_on_every_load(payload.load("panel.js"))
+                conn.call("Page.enable")
+                conn.call("Page.navigate", {"url": f"http://{GAME_HOST}:{port}/slow-stand.html"})
+                _wait(conn, "!!document.getElementById('si-helper')",
+                      "панель не появилась до window.load при зависшей картинке", timeout=6.0)
+                ready = conn.evaluate("document.readyState")
+                assert ready == "interactive", f"ожидали старт до window.load, а readyState={ready!r}"
+        finally:
+            stop.set()
+            httpd.shutdown()
+
+
 def test_stand_is_honest(game):
     """Сам стенд считает свой сад так же, как мы ожидаем."""
     assert game.evaluate("EXPECTED.length") == EXPECTED_COUNT
